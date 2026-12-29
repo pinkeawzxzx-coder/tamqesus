@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>คิวเพลงของแก๊ง</title>
+<style>
+:root{--bg:#eef1ff;--fg:#17153b;--card:#fff;--hi:#4b35d1;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#17153b;--fg:#eef1ff;--card:#262356;--hi:#ffd166;--on:#17153b;color-scheme:dark}}
+body{margin:0 auto;max-width:560px;padding:20px 16px;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;line-height:1.5}
+input,button{font:inherit;border-radius:10px;border:2px solid var(--hi);padding:10px}
+input{width:100%;box-sizing:border-box;background:var(--card);color:var(--fg);margin-bottom:8px}
+button{background:var(--hi);color:var(--on);font-weight:700;cursor:pointer}
+#video{aspect-ratio:16/9;margin:12px 0}#video iframe{width:100%;height:100%;border:0;min-height:200px}
+li{background:var(--card);border-radius:10px;padding:10px;margin-bottom:6px;overflow-wrap:anywhere}
+li button{float:right;padding:0 8px;margin-left:8px}
+ol{padding-left:24px}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>คิวเพลงของแก๊ง</h1>
+<p id="status">กำลังเชื่อมต่อ…</p>
+
+<div id="host" hidden>
+  <button id="share">คัดลอกลิงก์ชวนเพื่อน</button>
+  <button id="start">เริ่มเปิดเพลง</button>
+  <button id="skip">ข้ามเพลง</button>
+  <div id="video"><div id="player"></div></div>
+</div>
+
+<input id="name" placeholder="ชื่อเล่น" maxlength="20">
+<input id="link" placeholder="วางลิงก์ YouTube ตรงนี้" inputmode="url">
+<button id="add">เพิ่มเข้าคิว</button>
+
+<h2>คิวเพลง (บนสุดคือเพลงตอนนี้)</h2>
+<ol id="list"></ol>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const room = new URLSearchParams(location.search).get('r');
+const isHost = !room;
+const load = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+$('name').value = load('name') || '';
+
+let queue = [], guests = [], conn, player, ready = false, started = false, playing = null;
+if (isHost) { try { queue = JSON.parse(load('queue')) || []; } catch {} }
+
+function videoId(text) {
+  try {
+    const u = new URL(text.trim());
+    const h = u.hostname.replace(/^(www|m|music)\./, '');
+    let id = null;
+    if (h === 'youtu.be') id = u.pathname.slice(1);
+    else if (h === 'youtube.com') id = u.searchParams.get('v') || (u.pathname.match(/^\/(shorts|live|embed)\/([\w-]+)/) || [])[2];
+    return /^[\w-]{11}$/.test(id) ? id : null;
+  } catch { return null; }
+}
+
+function render() {
+  $('list').replaceChildren(...queue.map((s, i) => {
+    const li = document.createElement('li');
+    li.textContent = s.title + ' (' + s.by + ')';
+    if (isHost) {
+      const b = document.createElement('button');
+      b.textContent = '✕';
+      b.setAttribute('aria-label', 'ลบเพลง');
+      b.onclick = () => { queue.splice(i, 1); sync(); };
+      li.prepend(b);
+    }
+    return li;
+  }));
+}
+
+// เฉพาะเครื่องหลัก: บันทึก ส่งคิวให้เพื่อน และเล่นเพลง
+function sync() {
+  save('queue', JSON.stringify(queue));
+  guests.forEach(c => c.open && c.send(queue));
+  render();
+  if (!ready || !started) return;
+  const now = queue[0];
+  if (!now) { player.stopVideo(); playing = null; }
+  else if (now.key !== playing) { playing = now.key; player.loadVideoById(now.id); }
+}
+
+async function addSong(id, by) {
+  if (!/^[\w-]{11}$/.test(id)) return;
+  const song = { id, by: String(by || 'เพื่อน').slice(0, 20), title: 'youtu.be/' + id, key: Date.now() + Math.random() };
+  queue.push(song);
+  sync();
+  try {
+    const r = await fetch('https://noembed.com/embed?url=https://www.youtube.com/watch?v=' + id);
+    const d = await r.json();
+    if (d.title) { song.title = d.title; sync(); }
+  } catch {}
+}
+
+$('add').onclick = () => {
+  const id = videoId($('link').value);
+  if (!id) return alert('ลิงก์ไม่ถูกต้อง ใช้ลิงก์ YouTube นะ');
+  save('name', $('name').value);
+  if (isHost) addSong(id, $('name').value);
+  else if (conn && conn.open) conn.send({ id, by: $('name').value });
+  else return alert('ยังไม่ได้เชื่อมต่อ ลองรีเฟรชหน้า');
+  $('link').value = '';
+};
+
+if (isHost) {
+  $('host').hidden = false;
+  let myId = load('room');
+  if (!myId) { myId = 'q-' + crypto.randomUUID(); save('room', myId); }
+  const peer = new Peer(myId);
+  const url = location.origin + location.pathname + '?r=' + myId;
+  peer.on('open', () => $('status').textContent = 'เครื่องนี้เป็นลำโพง เปิดหน้านี้ค้างไว้');
+  peer.on('error', e => $('status').textContent = 'เชื่อมต่อมีปัญหา (' + e.type + ') ลองรีเฟรช');
+  peer.on('connection', c => {
+    c.on('open', () => { guests.push(c); c.send(queue); });
+    c.on('data', d => { if (d && queue.length < 100) addSong(d.id, d.by); });
+    c.on('close', () => guests = guests.filter(g => g !== c));
+  });
+  $('share').onclick = () => navigator.clipboard.writeText(url)
+    .then(() => $('share').textContent = 'คัดลอกแล้ว', () => prompt('คัดลอกลิงก์นี้', url));
+  $('start').onclick = () => { started = true; $('start').hidden = true; playing = null; sync(); };
+  $('skip').onclick = () => { queue.shift(); sync(); };
+
+  window.onYouTubeIframeAPIReady = () => {
+    player = new YT.Player('player', { events: {
+      onReady: () => { ready = true; sync(); },
+      onStateChange: e => { if (e.data === YT.PlayerState.ENDED) { queue.shift(); sync(); } },
+      onError: () => { queue.shift(); sync(); }
+    }});
+  };
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.append(tag);
+} else {
+  const peer = new Peer();
+  peer.on('open', () => {
+    conn = peer.connect(room);
+    conn.on('open', () => $('status').textContent = 'เข้าห้องแล้ว ส่งเพลงได้เลย');
+    conn.on('data', d => { queue = d; render(); });
+    conn.on('close', () => $('status').textContent = 'เครื่องหลักปิดไปแล้ว');
+  });
+  peer.on('error', () => $('status').textContent = 'หาห้องไม่เจอ ให้เครื่องหลักเปิดหน้าเว็บ แล้วรีเฟรช');
+}
+render();
+</script>
+</body>
+</html>
